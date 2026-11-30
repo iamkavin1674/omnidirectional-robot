@@ -1,4 +1,4 @@
-# Omnidiretional Robot – Project Documentation
+# Omnidirectional Robot – Project Documentation
 
 **Version 2026‑07‑27 – ready for onboarding new developers, embedded engineers, software engineers, and project managers**
 
