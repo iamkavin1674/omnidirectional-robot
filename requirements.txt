@@ -1,0 +1,9 @@
+# Python dependencies for Welcoming-Robot (ROS 2 Lyrical Luth / Python 3.14)
+# Core vision & numerical libraries (also available via apt: python3-numpy, python3-opencv, python3-scipy)
+numpy>=1.26.0
+opencv-contrib-python>=4.10.0
+scipy>=1.11.0
+
+# Optional AI greeting & offline TTS engines (nodes degrade gracefully if omitted)
+google-generativeai>=0.8.0
+pyttsx3>=2.90

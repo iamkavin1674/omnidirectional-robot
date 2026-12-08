@@ -33,6 +33,7 @@ from geometry_msgs.msg import Twist
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from config import CONTROL_HZ
+from nodes import run_node
 
 
 # Timeout (seconds) -- if a source hasn't published within this
@@ -141,15 +142,7 @@ class CmdVelMuxNode(Node):
 # ──────────────────────────────────────────────
 
 def main(args=None) -> None:
-    rclpy.init(args=args)
-    node = CmdVelMuxNode()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    run_node(CmdVelMuxNode, args=args)
 
 
 if __name__ == "__main__":

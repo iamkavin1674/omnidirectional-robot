@@ -82,18 +82,28 @@ def inflate_obstacles(
     if radius_cells <= 0:
         return blocked.copy()
 
-    from scipy.ndimage import binary_dilation
-
     # Build a circular structuring element
-    diameter = 2 * radius_cells + 1
     y, x = np.ogrid[
         -radius_cells : radius_cells + 1,
         -radius_cells : radius_cells + 1,
     ]
     kernel = (x * x + y * y) <= (radius_cells * radius_cells)
 
-    inflated = binary_dilation(blocked, structure=kernel)
-    return inflated.astype(bool)
+    try:
+        from scipy.ndimage import binary_dilation
+
+        inflated = binary_dilation(blocked, structure=kernel)
+        return inflated.astype(bool)
+    except ImportError:
+        import cv2
+
+        inflated = cv2.dilate(
+            blocked.astype(np.uint8),
+            kernel.astype(np.uint8),
+            borderType=cv2.BORDER_CONSTANT,
+            borderValue=0,
+        )
+        return inflated.astype(bool)
 
 
 def grid_bounds_check(

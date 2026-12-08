@@ -36,7 +36,29 @@ import numpy as np
 # ---------------------------------------------------------------------------
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from config import FACE_MIN_SIZE, QR_SCAN_INTERVAL  # noqa: E402
+from config import FACE_DETECTION_MODEL, FACE_MIN_SIZE, QR_SCAN_INTERVAL  # noqa: E402
+
+
+def _resolve_haar_cascade_path(model_name: str) -> str:
+    """Resolve the Haar cascade XML path across pip and system OpenCV packages."""
+    filename = model_name if model_name.endswith(".xml") else f"{model_name}.xml"
+    candidates: List[str] = []
+
+    cv2_data = getattr(cv2, "data", None)
+    if cv2_data is not None and getattr(cv2_data, "haarcascades", None):
+        candidates.append(os.path.join(cv2_data.haarcascades, filename))
+
+    candidates.extend([
+        os.path.join("/usr/share/opencv4/haarcascades", filename),
+        os.path.join("/usr/share/opencv/haarcascades", filename),
+        os.path.join("/usr/local/share/opencv4/haarcascades", filename),
+    ])
+
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+
+    return candidates[0]
 
 
 class InteractionVision:
@@ -84,9 +106,7 @@ class InteractionVision:
             built without the ``data`` package).
         """
         # -- Face detection ---------------------------------------------------
-        cascade_path: str = (
-            cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-        )
+        cascade_path: str = _resolve_haar_cascade_path(FACE_DETECTION_MODEL)
         self.face_cascade: cv2.CascadeClassifier = cv2.CascadeClassifier(
             cascade_path
         )

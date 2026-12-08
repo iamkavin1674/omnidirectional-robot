@@ -28,6 +28,7 @@ from std_msgs.msg import String
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from core.tts_engine import TTSEngine
+from nodes import run_node
 
 
 class TTSNode(Node):
@@ -46,7 +47,7 @@ class TTSNode(Node):
         self._engine = TTSEngine()
 
         if not self._engine.is_available():
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "TTS engine unavailable — speech will be logged only."
             )
 
@@ -118,15 +119,7 @@ class TTSNode(Node):
 
 def main(args=None) -> None:
     """Spin the TTSNode until shutdown."""
-    rclpy.init(args=args)
-    node = TTSNode()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    run_node(TTSNode, args=args)
 
 
 if __name__ == "__main__":

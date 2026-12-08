@@ -63,6 +63,7 @@ from config import (
 )
 from core.vision_interaction import InteractionVision
 from core.vision_navigation import NavigationVision
+from nodes import run_node
 
 
 # --------------------------------------------------
@@ -274,13 +275,16 @@ class CameraNode(Node):
                 frame = self._nav_queue.get(timeout=0.5)
             except queue.Empty:
                 # No frame available — publish safe default
-                density_msg = Float32()
-                density_msg.data = 0.0
-                self._pub_density.publish(density_msg)
+                if not self._shutdown.is_set() and rclpy.ok():
+                    density_msg = Float32()
+                    density_msg.data = 0.0
+                    self._pub_density.publish(density_msg)
                 continue
 
             # -- Obstacle density (always runs) ------------------
             density = self._nav_vision.compute_obstacle_density(frame)
+            if self._shutdown.is_set() or not rclpy.ok():
+                break
             density_msg = Float32()
             density_msg.data = density
             self._pub_density.publish(density_msg)
@@ -332,6 +336,8 @@ class CameraNode(Node):
             # -- Face detection (every tick = 5 Hz) ---------------
             faces = self._interaction_vision.detect_faces(frame)
             face_count = len(faces)
+            if self._shutdown.is_set() or not rclpy.ok():
+                break
 
             detected_msg = Bool()
             detected_msg.data = face_count > 0
@@ -378,7 +384,7 @@ class CameraNode(Node):
         if self._cam_state == _CameraState.ONLINE:
             # Check for frame timeout
             if now - self._last_frame_time > CAMERA_FRAME_TIMEOUT:
-                self.get_logger().warn(
+                self.get_logger().warning(
                     "Camera frame timeout -- declaring OFFLINE."
                 )
                 self._cam_state = _CameraState.OFFLINE
@@ -422,14 +428,15 @@ class CameraNode(Node):
             img_msg = self._bridge.cv2_to_imgmsg(frame, encoding="bgr8")
             self._pub_image.publish(img_msg)
         except Exception as e:
-            self.get_logger().warn(f"Image publish error: {e}")
+            self.get_logger().warning(f"Image publish error: {e}")
 
     # ==================================================
     #  Cleanup
     # ==================================================
 
     def destroy_node(self) -> None:
-        self.get_logger().info("CameraNode shutting down ...")
+        if rclpy.ok():
+            self.get_logger().info("CameraNode shutting down ...")
         self._shutdown.set()
 
         # Wait for threads to finish
@@ -439,7 +446,8 @@ class CameraNode(Node):
         with self._cap_lock:
             if self._cap is not None and self._cap.isOpened():
                 self._cap.release()
-                self.get_logger().info("Camera released.")
+                if rclpy.ok():
+                    self.get_logger().info("Camera released.")
 
         super().destroy_node()
 
@@ -449,15 +457,7 @@ class CameraNode(Node):
 # --------------------------------------------------
 
 def main(args=None) -> None:
-    rclpy.init(args=args)
-    node = CameraNode()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    run_node(CameraNode, args=args)
 
 
 if __name__ == "__main__":

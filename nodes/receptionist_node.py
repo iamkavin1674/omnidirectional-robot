@@ -44,6 +44,7 @@ from config import (
     LLM_RESPONSE_TIMEOUT,
     LLM_FALLBACK_GREETING,
 )
+from nodes import run_node
 
 
 # ──────────────────────────────────────────────
@@ -277,7 +278,7 @@ class ReceptionistNode(Node):
         # Check for timeout
         elapsed: float = time.monotonic() - self._llm_request_time
         if elapsed > LLM_RESPONSE_TIMEOUT:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"LLM response timed out after {LLM_RESPONSE_TIMEOUT:.0f}s "
                 "— using fallback greeting."
             )
@@ -311,7 +312,7 @@ class ReceptionistNode(Node):
         # Check timeout first
         elapsed: float = time.monotonic() - self._qr_wait_start
         if elapsed > _QR_TIMEOUT:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"QR scan timed out after {_QR_TIMEOUT:.0f}s — returning to IDLE."
             )
             self._publish_status("QR scan timed out. Returning to idle.")
@@ -343,8 +344,8 @@ class ReceptionistNode(Node):
         self._pub_goal.publish(goal_msg)
 
         self.get_logger().info(
-            f\"Navigating to '{destination}' at \"
-            f\"({coords['x']:.2f}, {coords['y']:.2f}).\"
+            f"Navigating to '{destination}' at "
+            f"({coords['x']:.2f}, {coords['y']:.2f})."
         )
         self._publish_status(f"Navigating to {destination}.")
 
@@ -398,15 +399,7 @@ class ReceptionistNode(Node):
 
 def main(args=None) -> None:
     """Spin the ReceptionistNode until shutdown."""
-    rclpy.init(args=args)
-    node = ReceptionistNode()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    run_node(ReceptionistNode, args=args)
 
 
 if __name__ == "__main__":

@@ -30,6 +30,7 @@ from std_msgs.msg import String
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from config import LLM_FALLBACK_GREETING
 from core.gemini_interface import GeminiInterface
+from nodes import run_node
 
 
 class LLMNode(Node):
@@ -107,7 +108,7 @@ class LLMNode(Node):
         if request_type == "greeting":
             return self._generate_greeting()
 
-        self.get_logger().warn(
+        self.get_logger().warning(
             f"Unknown request type '{request_type}' — using fallback."
         )
         return LLM_FALLBACK_GREETING
@@ -135,15 +136,7 @@ class LLMNode(Node):
 
 def main(args=None) -> None:
     """Spin the LLMNode until shutdown."""
-    rclpy.init(args=args)
-    node = LLMNode()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    run_node(LLMNode, args=args)
 
 
 if __name__ == "__main__":

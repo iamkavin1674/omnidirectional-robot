@@ -31,6 +31,7 @@ from config import (
     NUM_ULTRASONIC_SENSORS,
     SENSOR_FUSION_HZ,
 )
+from nodes import run_node
 
 
 class SensorFusionNode(Node):
@@ -128,15 +129,7 @@ class SensorFusionNode(Node):
 # ------------------------------------------
 
 def main(args=None) -> None:
-    rclpy.init(args=args)
-    node = SensorFusionNode()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    run_node(SensorFusionNode, args=args)
 
 
 if __name__ == "__main__":

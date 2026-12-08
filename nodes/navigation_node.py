@@ -37,6 +37,7 @@ from rclpy.action import ActionClient
 from geometry_msgs.msg import Twist, PoseStamped
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from std_msgs.msg import Float32, Bool, String
+from action_msgs.msg import GoalStatus
 
 from tf2_ros import Buffer, TransformListener
 import tf2_ros
@@ -90,6 +91,7 @@ from utils.path import (
     simplify_collinear,
     waypoints_to_path_msg,
 )
+from nodes import run_node
 
 
 class _State(enum.Enum):
@@ -152,6 +154,9 @@ class NavigationNode(Node):
         self._pub_recovery_trigger = self.create_publisher(
             Bool, "/recovery/trigger", 10
         )
+        self._pub_goal_reached = self.create_publisher(
+            Bool, "/navigation/goal_reached", 10
+        )
 
         # ── Subscribers ──
         self.create_subscription(OccupancyGrid, "/map", self._map_cb, 10)
@@ -180,7 +185,7 @@ class NavigationNode(Node):
                 f"Nav2 action client created for '{NAV2_ACTION_NAME}'"
             )
         else:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "nav2_msgs not found — Nav2 action client disabled."
             )
 
@@ -279,7 +284,7 @@ class NavigationNode(Node):
         Returns True on success, False on failure.
         """
         if self._blocked_grid is None:
-            self.get_logger().warn("No map received yet — cannot plan.")
+            self.get_logger().warning("No map received yet — cannot plan.")
             return False
 
         rx, ry, _ = self._get_robot_pose()
@@ -301,7 +306,7 @@ class NavigationNode(Node):
 
         cell_path = astar(self._blocked_grid, start_cell, goal_cell)
         if cell_path is None:
-            self.get_logger().warn("A* returned no path.")
+            self.get_logger().warning("A* returned no path.")
             return False
 
         # Convert cell path → world coordinates
@@ -324,7 +329,7 @@ class NavigationNode(Node):
         )
 
         if len(world_path) < 2:
-            self.get_logger().warn("Path too short after processing.")
+            self.get_logger().warning("Path too short after processing.")
             return False
 
         self._path_world = world_path
@@ -352,7 +357,7 @@ class NavigationNode(Node):
         Call this method to hand off navigation to the full Nav2 stack.
         """
         if self._nav2_client is None:
-            self.get_logger().warn("Nav2 action client not available.")
+            self.get_logger().warning("Nav2 action client not available.")
             return
 
         if not self._nav2_client.wait_for_server(timeout_sec=5.0):
@@ -371,7 +376,7 @@ class NavigationNode(Node):
     def _nav2_goal_response_cb(self, future) -> None:
         goal_handle = future.result()
         if not goal_handle.accepted:
-            self.get_logger().warn("Nav2 goal rejected.")
+            self.get_logger().warning("Nav2 goal rejected.")
             return
         self.get_logger().info("Nav2 goal accepted.")
         result_future = goal_handle.get_result_async()
@@ -387,10 +392,11 @@ class NavigationNode(Node):
 
     def _nav2_result_cb(self, future) -> None:
         result = future.result()
-        if result.status == 4:  # SUCCEEDED
+        if result.status == GoalStatus.STATUS_SUCCEEDED:
             self.get_logger().info("Nav2 goal succeeded.")
+            self._pub_goal_reached.publish(Bool(data=True))
         else:
-            self.get_logger().warn(f"Nav2 goal ended with status {result.status}.")
+            self.get_logger().warning(f"Nav2 goal ended with status {result.status}.")
 
     # ══════════════════════════════════════════
     #  Control Loop (20 Hz timer)
@@ -409,7 +415,7 @@ class NavigationNode(Node):
             if success:
                 self._state = _State.FOLLOWING
             else:
-                self.get_logger().warn("Planning failed → entering recovery.")
+                self.get_logger().warning("Planning failed → entering recovery.")
                 self._trigger_recovery()
             return
 
@@ -421,6 +427,7 @@ class NavigationNode(Node):
         # ─── GOAL_REACHED ───
         if self._state == _State.GOAL_REACHED:
             self._pub_cmd.publish(Twist())  # zero velocity
+            self._pub_goal_reached.publish(Bool(data=True))
             self.get_logger().info("Goal reached. Returning to IDLE.")
             self._state = _State.IDLE
             return
@@ -451,7 +458,7 @@ class NavigationNode(Node):
         # ── Emergency stop ──
         if self._danger_score >= DANGER_THRESHOLD:
             self._pub_cmd.publish(Twist())
-            self.get_logger().warn("DANGER — emergency stop!")
+            self.get_logger().warning("DANGER — emergency stop!")
             self._try_replan()
             return
 
@@ -460,14 +467,14 @@ class NavigationNode(Node):
             rx, ry, self._path_world
         )
         if target is None:
-            self.get_logger().warn("No lookahead point — replanning.")
+            self.get_logger().warning("No lookahead point — replanning.")
             self._try_replan()
             return
 
         # ── Cross-track error check ──
         cte = self._cross_track_error(rx, ry)
         if cte > CROSS_TRACK_ERROR_THRESHOLD:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"Cross-track error {cte:.2f} m > threshold — replanning."
             )
             self._try_replan()
@@ -505,7 +512,7 @@ class NavigationNode(Node):
             self._trigger_recovery()
 
     def _trigger_recovery(self) -> None:
-        self.get_logger().warn("Entering RECOVERY state.")
+        self.get_logger().warning("Entering RECOVERY state.")
         self._state = _State.RECOVERY
         self._pub_cmd.publish(Twist())  # stop immediately
         trigger = Bool()
@@ -525,7 +532,7 @@ class NavigationNode(Node):
 
         client = self.create_client(SaveMap, SLAM_SAVE_MAP_SERVICE)
         if not client.wait_for_service(timeout_sec=3.0):
-            self.get_logger().warn("slam_toolbox save_map service not available.")
+            self.get_logger().warning("slam_toolbox save_map service not available.")
             return
 
         request = SaveMap.Request()
@@ -539,15 +546,7 @@ class NavigationNode(Node):
 # ──────────────────────────────────────────────
 
 def main(args=None) -> None:
-    rclpy.init(args=args)
-    node = NavigationNode()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    run_node(NavigationNode, args=args)
 
 
 if __name__ == "__main__":

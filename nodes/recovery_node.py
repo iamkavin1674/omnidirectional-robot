@@ -33,6 +33,7 @@ from config import (
     RECOVERY_BACKUP_DURATION,
     RECOVERY_PAUSE_DURATION,
 )
+from nodes import run_node
 
 
 class _Phase(enum.Enum):
@@ -84,7 +85,7 @@ class RecoveryNode(Node):
                 self._publish_status("failed")
                 self._attempt = 0
                 return
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"Recovery triggered (attempt {self._attempt}/{MAX_RECOVERY_ATTEMPTS})"
             )
             self._enter_phase(_Phase.STOPPING)
@@ -151,15 +152,7 @@ class RecoveryNode(Node):
 # ──────────────────────────────────────────────
 
 def main(args=None) -> None:
-    rclpy.init(args=args)
-    node = RecoveryNode()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    run_node(RecoveryNode, args=args)
 
 
 if __name__ == "__main__":
