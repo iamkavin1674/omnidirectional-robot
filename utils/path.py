@@ -10,6 +10,8 @@ from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Path as RosPath
 from builtin_interfaces.msg import Time
 
+from utils.geometry import point_to_segment_distance
+
 
 # ──────────────────────────────────────────────
 #  Pruning
@@ -100,27 +102,63 @@ def smooth_path(
 def simplify_collinear(
     waypoints: List[Tuple[float, float]],
     angle_threshold: float = 0.15,
+    max_deviation: float = 0.03,
 ) -> List[Tuple[float, float]]:
     """
-    Remove nearly-collinear interior points.
+    Remove nearly-collinear interior points while preserving curves and corners.
 
-    If the heading change between three consecutive points is below
-    *angle_threshold* (radians), the middle point is dropped.
+    Uses Ramer-Douglas-Peucker simplification bounded by *max_deviation*
+    (metres) so gradual curves around obstacles are never collapsed across walls,
+    then prunes vertices whose turn angle relative to the last kept point is
+    below *angle_threshold* only when deviation stays within *max_deviation*.
     """
     if len(waypoints) <= 2:
         return list(waypoints)
 
-    simplified = [waypoints[0]]
-    for i in range(1, len(waypoints) - 1):
-        a = waypoints[i - 1]
-        b = waypoints[i]
-        c = waypoints[i + 1]
+    # Iterative Ramer-Douglas-Peucker to guarantee bounded path deviation
+    keep = [False] * len(waypoints)
+    keep[0] = True
+    keep[-1] = True
+    stack = [(0, len(waypoints) - 1)]
+
+    while stack:
+        start_idx, end_idx = stack.pop()
+        if end_idx - start_idx <= 1:
+            continue
+        ax, ay = waypoints[start_idx]
+        bx, by = waypoints[end_idx]
+        max_d = -1.0
+        farthest_idx = -1
+        for i in range(start_idx + 1, end_idx):
+            d = point_to_segment_distance(
+                waypoints[i][0], waypoints[i][1], ax, ay, bx, by
+            )
+            if d > max_d:
+                max_d = d
+                farthest_idx = i
+
+        if max_d > max_deviation and farthest_idx != -1:
+            keep[farthest_idx] = True
+            stack.append((start_idx, farthest_idx))
+            stack.append((farthest_idx, end_idx))
+
+    rdp_points = [pt for pt, k in zip(waypoints, keep) if k]
+    if len(rdp_points) <= 2 or angle_threshold <= 0.0:
+        return rdp_points
+
+    # Optional tiny-angle cleanup that never exceeds max_deviation
+    simplified = [rdp_points[0]]
+    for i in range(1, len(rdp_points) - 1):
+        a = simplified[-1]
+        b = rdp_points[i]
+        c = rdp_points[i + 1]
         heading_ab = math.atan2(b[1] - a[1], b[0] - a[0])
         heading_bc = math.atan2(c[1] - b[1], c[0] - b[0])
         delta = abs(_normalize(heading_bc - heading_ab))
-        if delta >= angle_threshold:
+        dev = point_to_segment_distance(b[0], b[1], a[0], a[1], c[0], c[1])
+        if delta >= angle_threshold or dev > max_deviation:
             simplified.append(b)
-    simplified.append(waypoints[-1])
+    simplified.append(rdp_points[-1])
     return simplified
 
 

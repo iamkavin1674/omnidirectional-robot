@@ -80,6 +80,7 @@ from core.astar import astar
 from core.omni_controller import OmniController
 from utils.geometry import (
     euclidean_distance,
+    point_to_segment_distance,
     quaternion_to_yaw,
     world_to_grid,
     grid_to_world,
@@ -490,12 +491,19 @@ class NavigationNode(Node):
         self._pub_cmd.publish(twist)
 
     def _cross_track_error(self, rx: float, ry: float) -> float:
-        """Minimum distance from robot to any point on the path."""
+        """Minimum distance from robot to any segment on the path."""
         if not self._path_world:
             return 0.0
+        if len(self._path_world) == 1:
+            px, py = self._path_world[0]
+            return euclidean_distance(rx, ry, px, py)
         return min(
-            euclidean_distance(rx, ry, px, py)
-            for px, py in self._path_world
+            point_to_segment_distance(
+                rx, ry,
+                self._path_world[i][0], self._path_world[i][1],
+                self._path_world[i + 1][0], self._path_world[i + 1][1],
+            )
+            for i in range(len(self._path_world) - 1)
         )
 
     # ──────────────────────────────────────────

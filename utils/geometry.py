@@ -12,6 +12,24 @@ def euclidean_distance(x1: float, y1: float, x2: float, y2: float) -> float:
     return math.hypot(x2 - x1, y2 - y1)
 
 
+def point_to_segment_distance(
+    px: float,
+    py: float,
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+) -> float:
+    """Minimum Euclidean distance from point (px, py) to segment (ax, ay)-(bx, by)."""
+    abx = bx - ax
+    aby = by - ay
+    len_sq = abx * abx + aby * aby
+    if len_sq <= 1e-12:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * abx + (py - ay) * aby) / len_sq))
+    return math.hypot(px - (ax + t * abx), py - (ay + t * aby))
+
+
 def normalize_angle(angle: float) -> float:
     """Wrap *angle* (radians) into the range [-π, π]."""
     while angle > math.pi:

@@ -57,8 +57,8 @@ class OmniController:
         path: List[Tuple[float, float]],
     ) -> Tuple[Optional[Tuple[float, float]], int]:
         """
-        Walk along *path* and return the first point whose distance
-        from the robot exceeds the lookahead radius.
+        Find a lookahead point along the polyline *path* at distance
+        ``self.lookahead`` ahead of the robot's closest projection.
 
         Returns
         -------
@@ -66,24 +66,64 @@ class OmniController:
         """
         if not path:
             return None, -1
+        if len(path) == 1:
+            return path[0], 0
 
-        # Find the closest point on the path to the robot
-        min_dist = float("inf")
-        closest_idx = 0
-        for i, (px, py) in enumerate(path):
-            d = euclidean_distance(robot_x, robot_y, px, py)
-            if d < min_dist:
-                min_dist = d
-                closest_idx = i
+        # If within lookahead of the final goal, aim directly at the goal
+        gx, gy = path[-1]
+        if euclidean_distance(robot_x, robot_y, gx, gy) <= self.lookahead:
+            return (gx, gy), len(path) - 1
 
-        # Walk forward from the closest point to find the lookahead
-        for i in range(closest_idx, len(path)):
-            px, py = path[i]
-            if euclidean_distance(robot_x, robot_y, px, py) >= self.lookahead:
-                return (px, py), i
+        # 1. Find the closest point on any segment of the path
+        best_dist = float("inf")
+        best_seg = 0
+        best_t = 0.0
+        for i in range(len(path) - 1):
+            ax, ay = path[i]
+            bx, by = path[i + 1]
+            abx, aby = bx - ax, by - ay
+            len_sq = abx * abx + aby * aby
+            if len_sq <= 1e-12:
+                t = 0.0
+            else:
+                t = max(
+                    0.0,
+                    min(1.0, ((robot_x - ax) * abx + (robot_y - ay) * aby) / len_sq),
+                )
+            px, py = ax + t * abx, ay + t * aby
+            d = math.hypot(robot_x - px, robot_y - py)
+            if d < best_dist:
+                best_dist = d
+                best_seg = i
+                best_t = t
 
-        # If no point is far enough, return the last point on the path
-        return path[-1], len(path) - 1
+        # 2. Walk forward from best_seg to intersect the lookahead circle
+        r = self.lookahead
+        for i in range(best_seg, len(path) - 1):
+            ax, ay = path[i]
+            bx, by = path[i + 1]
+            dx, dy = bx - ax, by - ay
+            fx, fy = ax - robot_x, ay - robot_y
+
+            a = dx * dx + dy * dy
+            if a <= 1e-12:
+                continue
+            b = 2.0 * (fx * dx + fy * dy)
+            c = (fx * fx + fy * fy) - r * r
+            disc = b * b - 4.0 * a * c
+            if disc < 0.0:
+                continue
+
+            sqrt_disc = math.sqrt(disc)
+            t_min = best_t if i == best_seg else 0.0
+            # Prefer the forward-most intersection on this segment
+            for t_cand in ((-b + sqrt_disc) / (2.0 * a), (-b - sqrt_disc) / (2.0 * a)):
+                if t_min <= t_cand <= 1.0:
+                    return (ax + t_cand * dx, ay + t_cand * dy), i + 1
+
+        # Fallback: aim at the next vertex ahead of the closest projection
+        next_idx = min(best_seg + 1, len(path) - 1)
+        return path[next_idx], next_idx
 
     # ──────────────────────────────────────────
     #  Velocity Computation
