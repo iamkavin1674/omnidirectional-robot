@@ -34,6 +34,7 @@ Subscriptions
 import sys
 import os
 import enum
+import glob
 import json
 import queue
 import threading
@@ -94,8 +95,11 @@ class CameraNode(Node):
         self._bridge = CvBridge()
 
         # -- Camera state ------------------------------------------
+        self.declare_parameter("camera_device", CAMERA_DEVICE)
+        self._camera_device: int = int(self.get_parameter("camera_device").value)
         self._cam_state = _CameraState.OFFLINE
         self._last_frame_time: float = 0.0
+        self._last_reconnect_attempt: float = 0.0
         self._cap: cv2.VideoCapture = None  # type: ignore
         self._cap_lock = threading.Lock()
 
@@ -172,37 +176,69 @@ class CameraNode(Node):
     #  Camera Management
     # ==================================================
 
+    @staticmethod
+    def _candidate_devices(preferred_device: int) -> list:
+        """Return candidate video device indices, starting with *preferred_device*."""
+        candidates = [preferred_device]
+        video_nodes = sorted(glob.glob("/dev/video*"))
+        for path in video_nodes:
+            suffix = path.replace("/dev/video", "")
+            if suffix.isdigit():
+                idx = int(suffix)
+                if idx not in candidates:
+                    candidates.append(idx)
+        return candidates
+
+    @staticmethod
+    def _try_open_device(device_index: int) -> cv2.VideoCapture | None:
+        """Try opening *device_index* with V4L2 first, then default backend."""
+        for api in (cv2.CAP_V4L2, cv2.CAP_ANY):
+            cap = cv2.VideoCapture(device_index, api)
+            if cap.isOpened():
+                return cap
+            cap.release()
+        return None
+
     def _open_camera(self) -> bool:
-        """Attempt to open the Logitech C270.  Returns True on success."""
+        """Attempt to open the camera.  Returns True on success."""
         with self._cap_lock:
             if self._cap is not None and self._cap.isOpened():
                 self._cap.release()
 
-            cap = cv2.VideoCapture(CAMERA_DEVICE, cv2.CAP_V4L2)
-            if not cap.isOpened():
-                # Fallback for non-Linux dev machines
-                cap = cv2.VideoCapture(CAMERA_DEVICE)
+            self._last_reconnect_attempt = _time.monotonic()
+            candidates = self._candidate_devices(self._camera_device)
+            opened_cap = None
+            opened_device = self._camera_device
 
-            if cap.isOpened():
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
-                cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # minimise latency
-                self._cap = cap
+            for dev in candidates:
+                cap = self._try_open_device(dev)
+                if cap is not None:
+                    opened_cap = cap
+                    opened_device = dev
+                    break
+
+            if opened_cap is not None:
+                opened_cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
+                opened_cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
+                opened_cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
+                opened_cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # minimise latency
+                self._cap = opened_cap
+                self._camera_device = opened_device
                 self._cam_state = _CameraState.ONLINE
                 self._last_frame_time = _time.monotonic()
                 self.get_logger().info(
-                    f"Logitech C270 opened: device={CAMERA_DEVICE}, "
+                    f"Camera opened: device={opened_device}, "
                     f"{CAMERA_WIDTH}x{CAMERA_HEIGHT}@{CAMERA_FPS}fps"
                 )
                 return True
-            else:
-                self._cap = None
-                self._cam_state = _CameraState.OFFLINE
-                self.get_logger().error(
-                    f"FAILED to open camera at device {CAMERA_DEVICE}."
-                )
-                return False
+
+            self._cap = None
+            self._cam_state = _CameraState.OFFLINE
+            self.get_logger().error(
+                f"FAILED to open camera (tried devices {candidates}). "
+                "Check that no other process is using /dev/video* and user has 'video' group access."
+            )
+            return False
 
     # ==================================================
     #  Camera Capture Thread
@@ -395,14 +431,12 @@ class CameraNode(Node):
 
         elif self._cam_state in (_CameraState.OFFLINE, _CameraState.RECONNECTING):
             self._cam_state = _CameraState.RECONNECTING
-            self.get_logger().info(
-                "Attempting camera reconnection ...",
-                throttle_duration_sec=CAMERA_RECONNECT_INTERVAL,
-            )
-            if self._open_camera():
-                self.get_logger().info("Camera reconnected -- ONLINE.")
-            else:
-                self._cam_state = _CameraState.RECONNECTING
+            if now - self._last_reconnect_attempt >= CAMERA_RECONNECT_INTERVAL:
+                self.get_logger().info("Attempting camera reconnection ...")
+                if self._open_camera():
+                    self.get_logger().info("Camera reconnected -- ONLINE.")
+                else:
+                    self._cam_state = _CameraState.RECONNECTING
 
         # Publish status
         status_msg = String()

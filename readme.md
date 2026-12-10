@@ -396,3 +396,43 @@ ros2 topic list
 ros2 topic echo --once /camera/status
 ros2 topic echo --once /obstacle/danger_score
 ```
+
+---
+
+## 18. Deploying on Raspberry Pi / NVIDIA Jetson
+
+To deploy this repository on an ARM64 edge board (**Raspberry Pi 5** or **NVIDIA Jetson**) with external cameras and hardware sensors, update the following areas:
+
+### 18.1 Hardware Driver Nodes (Add to Repo & Launch)
+The repository contains the high-level ROS 2 nodes but no low-level hardware drivers. Add or connect:
+* **Motor Controller & Odometry Driver**: Subscribes to `/cmd_vel` (from `cmd_vel_mux_node.py`) to drive the omnidirectional wheels and publishes `/odom` (`nav_msgs/Odometry`) plus `odom -> base_link` TF for `navigation_node.py`.
+* **IR & Ultrasonic Sensor Bridge**: Reads the 8 IR and 8 ultrasonic sensors (GPIO, I2C, or serial MCU) and publishes `sensor_msgs/Range` on `/ir_sensor_0`..`/ir_sensor_7` and `/ultrasonic_0`..`/ultrasonic_7` for `sensor_fusion_node.py`.
+* **LiDAR Driver & Robot TF (`URDF` / `robot_state_publisher`)**: Publishes `sensor_msgs/LaserScan` on `/scan` and static transforms (`base_link -> laser_frame`) required by `slam_toolbox`.
+
+### 18.2 Camera Configuration (`config.py` & `nodes/camera_node.py`)
+* **USB Cameras**: Set `CAMERA_DEVICE`, `CAMERA_WIDTH`, `CAMERA_HEIGHT`, and `CAMERA_FPS` in `config.py`, or override the device index at runtime:
+  ```bash
+  ros2 run welcoming_robot camera_node --ros-args -p camera_device:=2
+  ```
+  `camera_node.py` also automatically scans `/dev/video*` capture devices as a fallback if the preferred index fails.
+* **CSI / MIPI Cameras**: For Jetson (`nvarguscamerasrc`) or Raspberry Pi (`libcamera`), update `_try_open_device()` in `nodes/camera_node.py` to pass a GStreamer pipeline string to `cv2.VideoCapture(...)` instead of a V4L2 index.
+* **CPU / Rate Tuning**: Adjust `NAV_VISION_HZ`, `INTERACTION_VISION_HZ`, and `ARUCO_ENABLED_DEFAULT` in `config.py` to match the board's CPU/GPU budget.
+
+### 18.3 Kinematics, Map & SLAM Tuning (`config.py` & `config/slam_toolbox_params.yaml`)
+* **Physical & Safety Limits**: Update `ROBOT_RADIUS`, `MAX_LINEAR_SPEED`, `MAX_ANGULAR_SPEED`, `OBSTACLE_STOP_DISTANCE`, `OBSTACLE_SLOW_DISTANCE`, and `INFLATION_RADIUS_CELLS` in `config.py`.
+* **Destinations**: Replace placeholder coordinates in `NAMED_DESTINATIONS` (`config.py`) with real `map`-frame coordinates.
+* **SLAM Parameters**: Verify `scan_topic`, `base_frame`, `odom_frame`, `map_frame`, and `max_laser_range` in `config/slam_toolbox_params.yaml`.
+
+### 18.4 Launch, Dependencies & Permissions (ARM64)
+* **Launch File**: Add the motor/odom, LiDAR, sensor-bridge, and `robot_state_publisher` nodes to `launch/navigation_launch.py`.
+* **System Packages**:
+  ```bash
+  sudo apt install ros-lyrical-slam-toolbox ros-lyrical-nav2-msgs python3-scipy python3-opencv opencv-data espeak-ng
+  ```
+* **Python Packages (`requirements.txt`)**: Install `pyttsx3` and `google-generativeai` (and set `export GEMINI_API_KEY=...` for AI greetings).
+* **Build on Target**: Run `colcon build --symlink-install` directly on the Raspberry Pi / Jetson (do not copy x86_64 `build/` or `install/` folders).
+* **Hardware Group Permissions**:
+  ```bash
+  sudo usermod -aG video,dialout,audio,gpio $USER
+  ```
+  Re-login after updating groups so `camera_node`, serial/MCU drivers, and audio output have device access (including over SSH or `systemd` services).
