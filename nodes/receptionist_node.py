@@ -8,11 +8,13 @@ reads a QR-code destination, navigates to the named location, and
 announces arrival before returning to idle.
 
 State Machine
-    IDLE -> GREETING -> AWAITING_LLM -> WAITING_QR -> NAVIGATING -> ARRIVED -> IDLE
+    IDLE -> GREETING -> AWAITING_LLM -> WAITING_INPUT -> NAVIGATING -> ARRIVED -> IDLE
 
 Subscriptions
     /visitor/detected          std_msgs/Bool    -- visitor presence flag
-    /visitor/qr_data           std_msgs/String  -- scanned QR payload (destination name)
+    /stt_result                std_msgs/String  -- voice destination command
+    /visitor/qr_data           std_msgs/String  -- optional QR payload fallback
+    /tts_status                std_msgs/String  -- TTS playback state ("speaking"/"idle")
     /navigation/goal_reached   std_msgs/Bool    -- navigation-complete signal
     /llm_response              std_msgs/String  -- AI-generated greeting text
 
@@ -22,6 +24,7 @@ Publications
     /receptionist/greeting     std_msgs/String            -- greeting text
     /llm_request               std_msgs/String            -- request to LLM node
     /tts_request               std_msgs/String            -- text for TTS node
+    /stt/listen                std_msgs/Bool              -- enable/disable microphone STT
 """
 
 import sys
@@ -43,7 +46,9 @@ from config import (
     MAP_FRAME,
     LLM_RESPONSE_TIMEOUT,
     LLM_FALLBACK_GREETING,
+    VOICE_WAIT_TIMEOUT,
 )
+from core.stt_engine import extract_destination
 from nodes import run_node
 
 
@@ -56,7 +61,7 @@ class _State(enum.Enum):
     IDLE = 0
     GREETING = 1
     AWAITING_LLM = 2
-    WAITING_QR = 3
+    WAITING_INPUT = 3
     NAVIGATING = 4
     ARRIVED = 5
 
@@ -66,7 +71,8 @@ class _State(enum.Enum):
 # ──────────────────────────────────────────────
 
 _TICK_HZ: float = 10.0            # state-machine tick rate
-_QR_TIMEOUT: float = 30.0         # seconds to wait for QR scan
+_INPUT_TIMEOUT: float = VOICE_WAIT_TIMEOUT
+_TTS_SETTLE_DELAY: float = 0.6    # seconds before opening mic if TTS status not seen
 _ARRIVAL_DISPLAY: float = 2.0     # seconds to hold arrival announcement
 
 
@@ -80,13 +86,18 @@ class ReceptionistNode(Node):
         # ── State ──
         self._state: _State = _State.IDLE
         self._last_visitor_time: float = 0.0          # cooldown tracker
-        self._qr_wait_start: float = 0.0              # when WAITING_QR began
+        self._input_wait_start: float = 0.0           # when WAITING_INPUT began
+        self._tts_wait_start: float = 0.0             # when last TTS utterance was requested
         self._arrival_start: float = 0.0              # when ARRIVED began
         self._destination_name: str = ""               # current target name
 
         # Volatile flags set by subscriber callbacks, consumed by the tick
         self._visitor_detected: bool = False
+        self._stt_payload: str = ""
         self._qr_payload: str = ""
+        self._tts_speaking: bool = False
+        self._tts_finished_after_prompt: bool = False
+        self._mic_armed: bool = False
         self._goal_reached: bool = False
         self._llm_response: str = ""                  # set by /llm_response callback
         self._llm_request_time: float = 0.0            # when LLM request was sent
@@ -107,13 +118,22 @@ class ReceptionistNode(Node):
         self._pub_tts_request = self.create_publisher(
             String, "/tts_request", 10
         )
+        self._pub_stt_listen = self.create_publisher(
+            Bool, "/stt/listen", 10
+        )
 
         # ── Subscribers ──
         self.create_subscription(
             Bool, "/visitor/detected", self._visitor_cb, 10
         )
         self.create_subscription(
+            String, "/stt_result", self._stt_cb, 10
+        )
+        self.create_subscription(
             String, "/visitor/qr_data", self._qr_cb, 10
+        )
+        self.create_subscription(
+            String, "/tts_status", self._tts_status_cb, 10
         )
         self.create_subscription(
             Bool, "/navigation/goal_reached", self._goal_reached_cb, 10
@@ -136,10 +156,25 @@ class ReceptionistNode(Node):
         """Latch visitor-detected flag for the tick to consume."""
         self._visitor_detected = msg.data
 
+    def _stt_cb(self, msg: String) -> None:
+        """Store last spoken STT utterance (non-empty strings only)."""
+        if msg.data:
+            self._stt_payload = msg.data.strip()
+
     def _qr_cb(self, msg: String) -> None:
         """Store last QR payload (non-empty strings only)."""
         if msg.data:
             self._qr_payload = msg.data.strip()
+
+    def _tts_status_cb(self, msg: String) -> None:
+        """Track TTS state so microphone is enabled only after speech ends."""
+        status = msg.data.strip().lower()
+        if status == "speaking":
+            self._tts_speaking = True
+        elif status == "idle":
+            if self._tts_speaking:
+                self._tts_finished_after_prompt = True
+            self._tts_speaking = False
 
     def _goal_reached_cb(self, msg: Bool) -> None:
         """Latch goal-reached flag for the tick to consume."""
@@ -223,9 +258,9 @@ class ReceptionistNode(Node):
             self._tick_awaiting_llm()
             return
 
-        # ─── WAITING_QR ──────────────────────
-        if self._state == _State.WAITING_QR:
-            self._tick_waiting_qr()
+        # ─── WAITING_INPUT ───────────────────
+        if self._state == _State.WAITING_INPUT:
+            self._tick_waiting_input()
             return
 
         # ─── NAVIGATING ──────────────────────
@@ -274,7 +309,7 @@ class ReceptionistNode(Node):
 
     def _tick_awaiting_llm(self) -> None:
         """AWAITING_LLM: wait for the LLM response, then greet and
-        advance to WAITING_QR."""
+        advance to WAITING_INPUT."""
         # Check for timeout
         elapsed: float = time.monotonic() - self._llm_request_time
         if elapsed > LLM_RESPONSE_TIMEOUT:
@@ -289,60 +324,107 @@ class ReceptionistNode(Node):
         else:
             return  # still waiting
 
-        # Publish greeting to TTS, greeting topic, and status
+        # Speak greeting + prompt for destination
+        prompt_text = f"{greeting_text} Where would you like to go?"
         tts_msg = String()
-        tts_msg.data = greeting_text
+        tts_msg.data = prompt_text
         self._pub_tts_request.publish(tts_msg)
 
-        self._publish_greeting(greeting_text)
-        self._publish_status("Greeting visitor — waiting for QR code.")
+        self._publish_greeting(prompt_text)
+        self._publish_status("Greeting visitor — waiting for voice destination.")
 
-        # Reset QR data so we only accept fresh scans
+        # Reset input state so we only accept fresh speech/QR after greeting
+        now = time.monotonic()
+        self._stt_payload = ""
         self._qr_payload = ""
-        self._qr_wait_start = time.monotonic()
+        self._input_wait_start = now
+        self._tts_wait_start = now
+        self._tts_finished_after_prompt = False
+        self._mic_armed = False
 
         self.get_logger().info(
-            f"Greeting spoken: '{greeting_text}' — "
-            "transitioning to WAITING_QR."
+            f"Greeting spoken: '{prompt_text}' — transitioning to WAITING_INPUT."
         )
-        self._state = _State.WAITING_QR
+        self._state = _State.WAITING_INPUT
 
-    def _tick_waiting_qr(self) -> None:
-        """WAITING_QR: wait for a valid QR destination or time out."""
-        # Check timeout first
-        elapsed: float = time.monotonic() - self._qr_wait_start
-        if elapsed > _QR_TIMEOUT:
+    def _arm_microphone_if_ready(self, now: float) -> None:
+        """Trigger /stt/listen once TTS finishes speaking (or after settle delay)."""
+        if self._mic_armed or self._tts_speaking:
+            return
+        if (
+            self._tts_finished_after_prompt
+            or (now - self._tts_wait_start) >= _TTS_SETTLE_DELAY
+        ):
+            self._mic_armed = True
+            self._pub_stt_listen.publish(Bool(data=True))
+            self._publish_status("Listening for destination ...")
+
+    def _tick_waiting_input(self) -> None:
+        """WAITING_INPUT: wait for a voice command (/stt_result) or QR fallback."""
+        now = time.monotonic()
+        elapsed = now - self._input_wait_start
+        if elapsed > _INPUT_TIMEOUT:
             self.get_logger().warning(
-                f"QR scan timed out after {_QR_TIMEOUT:.0f}s — returning to IDLE."
+                f"Destination input timed out after {_INPUT_TIMEOUT:.0f}s — returning to IDLE."
             )
-            self._publish_status("QR scan timed out. Returning to idle.")
+            self._pub_stt_listen.publish(Bool(data=False))
+            self._publish_status("Destination input timed out. Returning to idle.")
             self._state = _State.IDLE
             return
 
-        # No data yet
-        if not self._qr_payload:
+        self._arm_microphone_if_ready(now)
+
+        # Prefer voice command, fall back to QR payload if present
+        raw_input = ""
+        from_voice = False
+        if self._stt_payload:
+            raw_input = self._stt_payload
+            self._stt_payload = ""
+            from_voice = True
+        elif self._qr_payload:
+            raw_input = self._qr_payload
+            self._qr_payload = ""
+
+        if not raw_input:
             return
 
-        destination: str = self._qr_payload
-        self._qr_payload = ""  # consume
+        destination = extract_destination(raw_input, NAMED_DESTINATIONS)
+        if destination is None:
+            if from_voice:
+                self.get_logger().warning(
+                    f"Could not extract destination from '{raw_input}' — reprompting."
+                )
+                reprompt = (
+                    "Sorry, I did not catch the destination. "
+                    "Please say reception, conference room, HR room, or manager cabin."
+                )
+                self._pub_tts_request.publish(String(data=reprompt))
+                self._tts_wait_start = now
+                self._tts_finished_after_prompt = False
+                self._mic_armed = False
+                return
 
-        if destination not in NAMED_DESTINATIONS:
             self.get_logger().error(
-                f"Unknown destination '{destination}'. "
+                f"Unknown destination '{raw_input}'. "
                 f"Valid: {list(NAMED_DESTINATIONS.keys())}"
             )
             self._publish_status(
-                f"Unknown destination '{destination}'. Returning to idle."
+                f"Unknown destination '{raw_input}'. Returning to idle."
             )
             self._state = _State.IDLE
             return
 
-        # Valid destination
+        # Valid destination — disarm mic, confirm via TTS, and publish goal
+        self._pub_stt_listen.publish(Bool(data=False))
         self._destination_name = destination
         coords = NAMED_DESTINATIONS[destination]
         goal_msg: PoseStamped = self._build_goal_pose(coords["x"], coords["y"])
         self._pub_goal.publish(goal_msg)
 
+        spoken_name = destination.replace("_", " ")
+        self._pub_tts_request.publish(
+            String(data=f"Sure, please follow me to {spoken_name}.")
+        )
         self.get_logger().info(
             f"Navigating to '{destination}' at "
             f"({coords['x']:.2f}, {coords['y']:.2f})."

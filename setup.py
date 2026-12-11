@@ -31,6 +31,7 @@ setup(
             "recovery_node = nodes.recovery_node:main",
             "rviz_sim_node = nodes.rviz_sim_node:main",
             "sensor_fusion_node = nodes.sensor_fusion_node:main",
+            "stt_node = nodes.stt_node:main",
             "tts_node = nodes.tts_node:main",
         ],
     },

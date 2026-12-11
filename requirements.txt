@@ -4,6 +4,7 @@ numpy>=1.26.0
 opencv-contrib-python>=4.10.0
 scipy>=1.11.0
 
-# Optional AI greeting & offline TTS engines (nodes degrade gracefully if omitted)
+# Optional AI greeting, TTS, and STT engines (nodes degrade gracefully if omitted)
 google-generativeai>=0.8.0
 pyttsx3>=2.90
+SpeechRecognition>=3.10.0

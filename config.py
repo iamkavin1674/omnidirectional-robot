@@ -168,4 +168,13 @@ LLM_FALLBACK_GREETING: str = "Welcome! How can I help you today?"
 TTS_RATE: int = 160                           # words per minute
 TTS_VOLUME: float = 1.0                       # 0.0 to 1.0
 
+# ─────────────────────────────────────────────
+#  STT (Speech-to-Text / Voice Commands)
+# ─────────────────────────────────────────────
+STT_LISTEN_TIMEOUT: float = 5.0               # seconds per microphone listen window
+STT_PHRASE_LIMIT: float = 6.0                 # max seconds for one spoken command
+STT_SAMPLE_RATE: int = 16000                  # Hz for audio capture
+VOICE_WAIT_TIMEOUT: float = 30.0              # seconds receptionist waits for command
+
+
 

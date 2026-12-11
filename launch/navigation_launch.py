@@ -111,6 +111,7 @@ def generate_launch_description():
         ("receptionist_node.py", "receptionist_node"),
         ("llm_node.py", "llm_node"),
         ("tts_node.py", "tts_node"),
+        ("stt_node.py", "stt_node"),
     ]
 
     # -- Assemble --------------------------------------
