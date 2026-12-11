@@ -101,8 +101,8 @@ class GeminiInterface:
         self._fallback: str = LLM_FALLBACK_GREETING
         self._model = None
 
-        # Resolve API key
-        key: str = api_key or os.environ.get("GEMINI_API_KEY", "")
+        # Resolve API key (env var first, then project .env fallback)
+        key: str = api_key or os.environ.get("GEMINI_API_KEY", "") or self._read_dotenv_key("GEMINI_API_KEY")
         if not key:
             logger.warning(
                 "GEMINI_API_KEY not set. "
@@ -155,6 +155,25 @@ class GeminiInterface:
     # --------------------------------------------------
     #  Prompt Construction
     # --------------------------------------------------
+
+    @staticmethod
+    def _read_dotenv_key(var_name: str) -> str:
+        """Read *var_name* from the project-root .env file if present."""
+        env_path = os.path.join(os.path.dirname(__file__), "..", ".env")
+        if not os.path.isfile(env_path):
+            return ""
+        try:
+            with open(env_path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    if k.strip() == var_name:
+                        return v.strip().strip('"').strip("'")
+        except OSError:
+            pass
+        return ""
 
     @staticmethod
     def _build_prompt(time_str: str) -> str:
