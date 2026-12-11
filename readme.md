@@ -397,6 +397,54 @@ ros2 topic echo --once /camera/status
 ros2 topic echo --once /obstacle/danger_score
 ```
 
+### 17.3 RViz2 Kinematics Simulation & Voice-Guided Demo
+
+**1. Optional `.env` and `.venv` setup (for live Gemini greetings, TTS, & laptop mic STT)**
+```bash
+# Add your Google AI Studio API key to .env (gitignored):
+echo "GEMINI_API_KEY=your-api-key-here" > .env
+
+# Create a virtual environment with system ROS 2 packages and install audio/AI deps:
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+pip install SpeechRecognition pyttsx3 google-generativeai
+```
+
+**2. Terminal 1 — Launch the RViz2 kinematics simulation + navigation stack**
+```bash
+source /opt/ros/lyrical/setup.bash
+colcon build --symlink-install
+source install/setup.bash
+PYTHONUNBUFFERED=1 ros2 launch welcoming_robot rviz_demo_launch.py
+```
+
+**3. Terminal 2 — Run the Receptionist, LLM, TTS, & STT nodes**
+```bash
+source /opt/ros/lyrical/setup.bash
+source install/setup.bash
+export PYTHONPATH="$PWD/.venv/lib/python3.14/site-packages:$PYTHONPATH"
+
+PYTHONUNBUFFERED=1 ros2 run welcoming_robot receptionist_node & \
+PYTHONUNBUFFERED=1 ros2 run welcoming_robot llm_node & \
+PYTHONUNBUFFERED=1 ros2 run welcoming_robot tts_node & \
+PYTHONUNBUFFERED=1 ros2 run welcoming_robot stt_node & \
+wait
+```
+
+**4. Terminal 3 — Trigger visitor arrival & speak (or publish) a destination**
+```bash
+source /opt/ros/lyrical/setup.bash
+source install/setup.bash
+ros2 topic echo /receptionist/status
+```
+In another terminal (or after `Listening for destination ...` appears, speak *"Please guide me to the conference room"* into your mic):
+```bash
+ros2 topic pub --once /visitor/detected std_msgs/msg/Bool "{data: true}"
+# Optional manual fallback if not using microphone:
+ros2 topic pub --once /stt_result std_msgs/msg/String "{data: 'Please guide me to the conference room'}"
+```
+You can also click **2D Goal Pose** in RViz2's top toolbar to send ad-hoc navigation goals anywhere on the office map.
+
 ---
 
 ## 18. Deploying on Raspberry Pi / NVIDIA Jetson
