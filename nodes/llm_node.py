@@ -28,8 +28,10 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from config import LLM_FALLBACK_GREETING
+from config import LLM_FALLBACK_GREETING, LLM_PROVIDER, NAMED_DESTINATIONS
 from core.gemini_interface import GeminiInterface
+from core.ollama_interface import OllamaInterface
+from core.stt_engine import extract_destination
 from nodes import run_node
 
 
@@ -49,20 +51,33 @@ class LLMNode(Node):
         super().__init__("llm_node")
         self.get_logger().info("LLMNode starting ...")
 
-        # -- Gemini interface (pure Python, no ROS) --------
-        self._gemini = GeminiInterface()
+        # -- LLM interface (Ollama local default or Gemini cloud) --
+        provider = LLM_PROVIDER.strip().lower()
+        if provider == "gemini":
+            self._llm = GeminiInterface()
+        else:
+            self._llm = OllamaInterface()
+        self.get_logger().info(f"LLM provider selected: '{provider}'")
 
-        # -- Publisher -------------------------------------
+        # -- Publishers ------------------------------------
         self._pub_response = self.create_publisher(
             String, "/llm_response", 10
         )
+        self._pub_route_response = self.create_publisher(
+            String, "/llm_route_response", 10
+        )
 
-        # -- Subscriber ------------------------------------
+        # -- Subscribers -----------------------------------
         self.create_subscription(
             String, "/llm_request", self._request_cb, 10
         )
+        self.create_subscription(
+            String, "/llm_route_request", self._route_request_cb, 10
+        )
 
-        self.get_logger().info("LLMNode ready — listening on /llm_request.")
+        self.get_logger().info(
+            "LLMNode ready — listening on /llm_request and /llm_route_request."
+        )
 
     # --------------------------------------------------
     #  Request Callback
@@ -113,21 +128,32 @@ class LLMNode(Node):
         )
         return LLM_FALLBACK_GREETING
 
+    def _route_request_cb(self, msg: String) -> None:
+        """Classify a natural-language destination utterance."""
+        utterance = msg.data.strip()
+        if not utterance:
+            return
+
+        self.get_logger().info(f"LLM route request: '{utterance}'")
+        if hasattr(self._llm, "classify_destination"):
+            dest = self._llm.classify_destination(utterance, NAMED_DESTINATIONS)
+        else:
+            dest = extract_destination(utterance, NAMED_DESTINATIONS)
+
+        out = String()
+        out.data = dest if dest is not None else "unknown"
+        self._pub_route_response.publish(out)
+        self.get_logger().info(f"LLM route response published: '{out.data}'")
+
     # --------------------------------------------------
     #  Greeting Handler
     # --------------------------------------------------
 
     def _generate_greeting(self) -> str:
-        """Generate a time-aware greeting via Gemini.
-
-        Returns
-        -------
-        str
-            The AI-generated greeting text.
-        """
+        """Generate a time-aware greeting via the active LLM interface."""
         time_str: str = datetime.now().strftime("%H:%M")
         self.get_logger().info(f"Requesting greeting for time {time_str}.")
-        return self._gemini.generate_greeting(time_str)
+        return self._llm.generate_greeting(time_str)
 
 
 # --------------------------------------------------

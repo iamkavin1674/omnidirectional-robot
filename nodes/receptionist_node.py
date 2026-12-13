@@ -62,8 +62,9 @@ class _State(enum.Enum):
     GREETING = 1
     AWAITING_LLM = 2
     WAITING_INPUT = 3
-    NAVIGATING = 4
-    ARRIVED = 5
+    AWAITING_ROUTE = 4
+    NAVIGATING = 5
+    ARRIVED = 6
 
 
 # ──────────────────────────────────────────────
@@ -101,6 +102,8 @@ class ReceptionistNode(Node):
         self._goal_reached: bool = False
         self._llm_response: str = ""                  # set by /llm_response callback
         self._llm_request_time: float = 0.0            # when LLM request was sent
+        self._llm_route_response: str = ""            # set by /llm_route_response callback
+        self._llm_route_time: float = 0.0             # when LLM route request was sent
 
         # ── Publishers ──
         self._pub_goal = self.create_publisher(
@@ -114,6 +117,9 @@ class ReceptionistNode(Node):
         )
         self._pub_llm_request = self.create_publisher(
             String, "/llm_request", 10
+        )
+        self._pub_llm_route_request = self.create_publisher(
+            String, "/llm_route_request", 10
         )
         self._pub_tts_request = self.create_publisher(
             String, "/tts_request", 10
@@ -140,6 +146,9 @@ class ReceptionistNode(Node):
         )
         self.create_subscription(
             String, "/llm_response", self._llm_response_cb, 10
+        )
+        self.create_subscription(
+            String, "/llm_route_response", self._llm_route_response_cb, 10
         )
 
         # ── Tick Timer (10 Hz) ──
@@ -185,6 +194,11 @@ class ReceptionistNode(Node):
         """Store LLM response for the AWAITING_LLM state to consume."""
         if msg.data:
             self._llm_response = msg.data.strip()
+
+    def _llm_route_response_cb(self, msg: String) -> None:
+        """Store LLM route response for the AWAITING_ROUTE state to consume."""
+        if msg.data:
+            self._llm_route_response = msg.data.strip()
 
     # ══════════════════════════════════════════
     #  Helper Publishers
@@ -261,6 +275,11 @@ class ReceptionistNode(Node):
         # ─── WAITING_INPUT ───────────────────
         if self._state == _State.WAITING_INPUT:
             self._tick_waiting_input()
+            return
+
+        # ─── AWAITING_ROUTE ──────────────────
+        if self._state == _State.AWAITING_ROUTE:
+            self._tick_awaiting_route()
             return
 
         # ─── NAVIGATING ──────────────────────
@@ -391,17 +410,15 @@ class ReceptionistNode(Node):
         destination = extract_destination(raw_input, NAMED_DESTINATIONS)
         if destination is None:
             if from_voice:
-                self.get_logger().warning(
-                    f"Could not extract destination from '{raw_input}' — reprompting."
+                self.get_logger().info(
+                    f"No direct keyword match for '{raw_input}' — asking LLM router."
                 )
-                reprompt = (
-                    "Sorry, I did not catch the destination. "
-                    "Please say reception, conference room, HR room, or manager cabin."
-                )
-                self._pub_tts_request.publish(String(data=reprompt))
-                self._tts_wait_start = now
-                self._tts_finished_after_prompt = False
-                self._mic_armed = False
+                self._llm_route_response = ""
+                self._llm_route_time = now
+                self._pub_stt_listen.publish(Bool(data=False))
+                self._pub_llm_route_request.publish(String(data=raw_input))
+                self._publish_status("Understanding destination ...")
+                self._state = _State.AWAITING_ROUTE
                 return
 
             self.get_logger().error(
@@ -414,7 +431,44 @@ class ReceptionistNode(Node):
             self._state = _State.IDLE
             return
 
-        # Valid destination — disarm mic, confirm via TTS, and publish goal
+        self._start_navigation(destination)
+
+    def _tick_awaiting_route(self) -> None:
+        """AWAITING_ROUTE: wait for LLM destination classification."""
+        now = time.monotonic()
+        if (now - self._llm_route_time) > LLM_RESPONSE_TIMEOUT:
+            self.get_logger().warning("LLM route timed out — reprompting.")
+            self._reprompt_voice(now)
+            return
+
+        if not self._llm_route_response:
+            return
+
+        dest = self._llm_route_response
+        self._llm_route_response = ""
+        if dest in NAMED_DESTINATIONS:
+            self._start_navigation(dest)
+        else:
+            self.get_logger().warning(
+                f"LLM could not match destination ('{dest}') — reprompting."
+            )
+            self._reprompt_voice(now)
+
+    def _reprompt_voice(self, now: float) -> None:
+        """Politely reprompt the visitor and return to WAITING_INPUT."""
+        reprompt = (
+            "Sorry, I did not catch the destination. "
+            "Please say reception, conference room, HR room, or manager cabin."
+        )
+        self._pub_tts_request.publish(String(data=reprompt))
+        self._tts_wait_start = now
+        self._input_wait_start = now
+        self._tts_finished_after_prompt = False
+        self._mic_armed = False
+        self._state = _State.WAITING_INPUT
+
+    def _start_navigation(self, destination: str) -> None:
+        """Disarm microphone, announce destination, and publish /goal_pose."""
         self._pub_stt_listen.publish(Bool(data=False))
         self._destination_name = destination
         coords = NAMED_DESTINATIONS[destination]
@@ -431,7 +485,6 @@ class ReceptionistNode(Node):
         )
         self._publish_status(f"Navigating to {destination}.")
 
-        # Reset goal-reached flag before waiting
         self._goal_reached = False
         self._state = _State.NAVIGATING
 

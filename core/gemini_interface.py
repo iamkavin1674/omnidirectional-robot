@@ -216,6 +216,7 @@ class GeminiInterface:
                         "max_output_tokens": 60,
                         "temperature": 0.7,
                     },
+                    request_options={"timeout": GEMINI_TIMEOUT},
                 )
                 text: str = self._parse_response(response)
                 if text:

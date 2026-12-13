@@ -154,12 +154,17 @@ REPLAN_DANGER_SPIKE: float = 0.60             # danger score jump triggers repla
 REPLAN_COOLDOWN: float = 2.0                  # seconds between replans
 
 # ─────────────────────────────────────────────
-#  LLM (Gemini)
+#  LLM (Ollama local default, or Gemini cloud)
 # ─────────────────────────────────────────────
-GEMINI_MODEL: str = "gemini-2.0-flash"        # fast + cheap model for greetings
+LLM_PROVIDER: str = "ollama"                  # "ollama" or "gemini"
+OLLAMA_BASE_URL: str = "http://localhost:11434"
+OLLAMA_MODEL: str = "qwen2.5:1.5b"
+OLLAMA_TIMEOUT: float = 15.0                  # seconds per local request
+
+GEMINI_MODEL: str = "gemini-3.8-flash"        # fast + cheap model for greetings
 GEMINI_MAX_RETRIES: int = 3                   # retry on transient API failures
 GEMINI_TIMEOUT: float = 10.0                  # seconds per API call
-LLM_RESPONSE_TIMEOUT: float = 10.0           # seconds receptionist waits for LLM
+LLM_RESPONSE_TIMEOUT: float = 15.0           # seconds receptionist waits for LLM
 LLM_FALLBACK_GREETING: str = "Welcome! How can I help you today?"
 
 # ─────────────────────────────────────────────
