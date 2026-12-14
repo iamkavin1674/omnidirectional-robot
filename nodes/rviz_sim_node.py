@@ -239,8 +239,18 @@ class RvizSimNode(Node):
         arrow.color.a = 1.0
         markers.markers.append(arrow)
 
-        # 3. Named destination labels
+        # 3. Named destination labels (positioned in open space away from walls)
+        label_layout = {
+            "reception": ("Reception", 0.0, -0.80),
+            "conference_room": ("Conference\nRoom", 4.55, 4.20),
+            "hr_room": ("HR\nRoom", 7.85, 1.15),
+            "manager_cabin": ("Manager\nCabin", 10.30, 4.55),
+        }
         for idx, (name, coords) in enumerate(NAMED_DESTINATIONS.items(), start=10):
+            text, lx, ly = label_layout.get(
+                name,
+                (name.replace("_", " ").title(), float(coords["x"]), float(coords["y"])),
+            )
             label = Marker()
             label.header.frame_id = MAP_FRAME
             label.header.stamp = stamp
@@ -248,16 +258,16 @@ class RvizSimNode(Node):
             label.id = idx
             label.type = Marker.TEXT_VIEW_FACING
             label.action = Marker.ADD
-            label.pose.position.x = float(coords["x"])
-            label.pose.position.y = float(coords["y"])
-            label.pose.position.z = 0.45
+            label.pose.position.x = lx
+            label.pose.position.y = ly
+            label.pose.position.z = 0.60
             label.pose.orientation.w = 1.0
-            label.scale.z = 0.30
-            label.color.r = 0.2
-            label.color.g = 0.95
-            label.color.b = 0.45
-            label.color.a = 0.95
-            label.text = name.replace("_", " ").title()
+            label.scale.z = 0.50
+            label.color.r = 0.0
+            label.color.g = 0.0
+            label.color.b = 0.0
+            label.color.a = 1.0
+            label.text = text
             markers.markers.append(label)
 
         self._pub_markers.publish(markers)
